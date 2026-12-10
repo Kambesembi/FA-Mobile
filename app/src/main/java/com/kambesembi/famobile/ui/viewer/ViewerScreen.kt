@@ -1,7 +1,5 @@
 package com.kambesembi.famobile.ui.viewer
 
-import androidx.compose.runtime.rememberUpdatedState
-import com.kambesembi.famobile.data.Words
 import android.text.format.DateUtils
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -67,6 +65,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +86,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import com.kambesembi.famobile.R
 import com.kambesembi.famobile.data.SubmissionRepository
+import com.kambesembi.famobile.data.Words
 import com.kambesembi.famobile.data.model.Comment
 import com.kambesembi.famobile.data.model.Rating
 import com.kambesembi.famobile.data.model.SavedSubmission
@@ -101,6 +101,7 @@ import com.kambesembi.famobile.ui.components.FurryLoader
 import com.kambesembi.famobile.ui.components.HtmlText
 import com.kambesembi.famobile.ui.components.LocalOpenOutside
 import com.kambesembi.famobile.ui.components.MediaWidth
+import com.kambesembi.famobile.ui.components.PullRefresh
 import com.kambesembi.famobile.ui.components.QuickCard
 import com.kambesembi.famobile.ui.components.ReplySheet
 import com.kambesembi.famobile.ui.components.TopBarHeight
@@ -205,6 +206,24 @@ private fun SubmissionPage(id: Long, actions: ViewerActions, snackbar: SnackbarH
     val result = loaded[id]
     var error by remember(id) { mutableStateOf<String?>(null) }
     var attempt by remember(id) { mutableIntStateOf(0) }
+    var refreshing by remember(id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val networkError = stringResource(R.string.error_network)
+
+    /** Reads the page from FA again; the kept one stays on screen until the new one is in. */
+    fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        scope.launch {
+            try {
+                actions.repo.load(id, force = true)
+            } catch (e: IOException) {
+                snackbar.showSnackbar(e.message ?: networkError)
+            } finally {
+                refreshing = false
+            }
+        }
+    }
 
     LaunchedEffect(id, attempt) {
         if (actions.repo.loaded.value[id] == null) {
@@ -214,11 +233,23 @@ private fun SubmissionPage(id: Long, actions: ViewerActions, snackbar: SnackbarH
             } catch (e: IOException) {
                 error = e.message ?: Words.get(Words.Text.Network)
             }
+        } else if (actions.repo.stale(id)) {
+            // Opened again a while later: show the kept page, and bring it up to date behind it.
+            refreshing = true
+            try {
+                actions.repo.load(id, force = true)
+            } catch (_: IOException) {
+                // The kept page stays; a pull tries again.
+            } finally {
+                refreshing = false
+            }
         }
     }
 
     when {
-        result is SubmissionResult.Loaded -> SubmissionContent(result.submission, actions, snackbar)
+        result is SubmissionResult.Loaded -> PullRefresh(isRefreshing = refreshing, onRefresh = ::refresh) {
+            SubmissionContent(result.submission, actions, snackbar)
+        }
         result is SubmissionResult.Unavailable -> Notice(result.message, "https://www.furaffinity.net/view/$id/", null)
         error != null -> Notice(error!!, null) { attempt++ }
         else -> FurryLoader()

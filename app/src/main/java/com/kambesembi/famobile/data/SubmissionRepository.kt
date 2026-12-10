@@ -1,5 +1,6 @@
 package com.kambesembi.famobile.data
 
+import android.os.SystemClock
 import com.kambesembi.famobile.data.model.GalleryKind
 import com.kambesembi.famobile.data.model.PostOutcome
 import com.kambesembi.famobile.data.model.Submission
@@ -23,6 +24,15 @@ class SubmissionRepository(private val fa: FaClient) {
     val loaded: StateFlow<Map<Long, SubmissionResult>> = _loaded.asStateFlow()
 
     private val order = ArrayDeque<Long>()
+
+    /** When each page was last read from FA (elapsed realtime). */
+    private val readAt = HashMap<Long, Long>()
+
+    /** Whether the page kept for [id] was read from FA more than [STALE_MS] ago (or isn't here). */
+    fun stale(id: Long): Boolean {
+        val at = synchronized(order) { readAt[id] } ?: return true
+        return SystemClock.elapsedRealtime() - at > STALE_MS
+    }
 
     /** Pages on their way, by id. */
     private val loading = HashMap<Long, Mutex>()
@@ -100,18 +110,26 @@ class SubmissionRepository(private val fa: FaClient) {
         synchronized(order) {
             order.remove(id)
             order.addLast(id)
+            readAt[id] = SystemClock.elapsedRealtime()
             val evicted = if (order.size > CACHE_SIZE) order.removeFirst() else null
+            if (evicted != null) readAt.remove(evicted)
             _loaded.update { map -> (map + (id to result)).let { if (evicted != null) it - evicted else it } }
         }
     }
 
     fun clear() {
-        synchronized(order) { order.clear() }
+        synchronized(order) {
+            order.clear()
+            readAt.clear()
+        }
         _loaded.value = emptyMap()
         _favorited.value = emptySet()
     }
 
     private companion object {
         const val CACHE_SIZE = 60
+
+        /** A kept page older than this loads again when it is shown (comments, auctions change). */
+        const val STALE_MS = 3 * 60 * 1000L
     }
 }
